@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import os
@@ -15,10 +16,12 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import paragraph as paragraph_layout
 
 # Extend ReportLab's Japanese-oriented CJK rules for full-width Chinese punctuation.
 # Keep commas and closing punctuation with the preceding text when wrapping.
 textsplit.ALL_CANNOT_START += "，；：！？﹐﹑﹒﹔﹕﹖﹗％”’〉》」』】〕）］｝"
+paragraph_layout.ALL_CANNOT_START = textsplit.ALL_CANNOT_START
 
 CONTENT = json.loads(Path(__file__).with_name("content.json").read_text())
 FONT_PATH = "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"
@@ -29,6 +32,13 @@ else:
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     FONT = "STSong-Light"
 
+# Embed a true 700-weight Chinese font, subset to the fixed document headings.
+BOLD_FONT = "ReceiptChineseBold"
+bold_data = base64.b64decode(Path(__file__).with_name("heading-font.b64").read_text())
+pdfmetrics.registerFont(TTFont(BOLD_FONT, io.BytesIO(bold_data)))
+pdfmetrics.registerFontFamily(FONT, normal=FONT, bold=BOLD_FONT,
+                             italic=FONT, boldItalic=BOLD_FONT)
+
 
 def create_pdf(company, confirmed_at=""):
     output = io.BytesIO()
@@ -37,7 +47,7 @@ def create_pdf(company, confirmed_at=""):
         topMargin=42, bottomMargin=38, title=CONTENT[0],
         author="中国数联物流信息有限公司",
     )
-    title = ParagraphStyle("Title", fontName=FONT, fontSize=18, leading=27,
+    title = ParagraphStyle("Title", fontName=BOLD_FONT, fontSize=18, leading=27,
                            alignment=TA_CENTER, spaceAfter=20)
     body = ParagraphStyle("Body", fontName=FONT, fontSize=11.5, leading=19,
                           firstLineIndent=23, alignment=TA_JUSTIFY,
@@ -47,8 +57,13 @@ def create_pdf(company, confirmed_at=""):
     signature = ParagraphStyle("Signature", parent=body, firstLineIndent=0,
                                leading=19, spaceAfter=0)
     story = [Paragraph(escape(CONTENT[0]), title)]
-    for text in CONTENT[1:8]:
-        story.append(Paragraph(escape(text), body))
+    for index, text in enumerate(CONTENT[1:8], start=1):
+        if 2 <= index <= 6:
+            heading, separator, remainder = text.partition("。")
+            markup = "<b>" + escape(heading + separator) + "</b>" + escape(remainder)
+        else:
+            markup = escape(text)
+        story.append(Paragraph(markup, body))
     story.extend([Spacer(1, 4), Paragraph(escape(CONTENT[8]), issuer),
                   Paragraph(escape(CONTENT[9]), issuer), Spacer(1, 24)])
     table = Table([[Paragraph("响应单位", signature), Paragraph(escape(company), signature)]],
