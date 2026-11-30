@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 from xml.sax.saxutils import escape
 
-from reportlab.lib import colors
+from reportlab.lib import colors, textsplit
 from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
@@ -15,6 +15,10 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+# Extend ReportLab's Japanese-oriented CJK rules for full-width Chinese punctuation.
+# Keep commas and closing punctuation with the preceding text when wrapping.
+textsplit.ALL_CANNOT_START += "，；：！？﹐﹑﹒﹔﹕﹖﹗％”’〉》」』】〕）］｝"
 
 CONTENT = json.loads(Path(__file__).with_name("content.json").read_text())
 FONT_PATH = "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"
