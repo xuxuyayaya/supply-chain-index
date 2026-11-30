@@ -1,21 +1,22 @@
+# Optional Blueprint reference. The current trial service is configured directly.
 services:
   - type: web
-    name: logistics-initiative-longterm
+    name: logistics-initiative-trial
     runtime: docker
-    plan: 0.5c-512mb
+    plan: free
     region: singapore
-    branch: initiative-longterm
+    branch: initiative-trial
     dockerfilePath: initiative-app/Dockerfile
     dockerContext: .
     healthCheckPath: /health
     autoDeployTrigger: 'off'
-    disk:
-      name: initiative-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
-      - key: DATA_DIR
-        value: /var/data
+      - key: DATABASE_URL
+        fromDatabase:
+          name: logistics-initiative-trial-db
+          property: connectionString
+      - key: REQUIRE_POSTGRES
+        value: 'true'
       - key: COOKIE_SECURE
         value: 'true'
       - key: TRUST_PROXY
@@ -23,4 +24,9 @@ services:
       - key: APP_SECRET
         generateValue: true
       - key: ADMIN_PASSWORD
-        sync: false
+        generateValue: true
+databases:
+  - name: logistics-initiative-trial-db
+    plan: free
+    region: singapore
+    postgresMajorVersion: '18'

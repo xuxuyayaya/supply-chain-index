@@ -23,6 +23,7 @@ class ResponseTests(unittest.TestCase):
         self.password = secrets.token_urlsafe(24)
         self.config = dict(TESTING=True, SECRET_KEY=secrets.token_urlsafe(40),
                            ADMIN_PASSWORD=self.password, DATA_DIR=self.temp.name,
+                           DATABASE_URL="",
                            SESSION_COOKIE_SECURE=False)
         self.app = module.create_app(self.config)
         self.client = self.app.test_client()
