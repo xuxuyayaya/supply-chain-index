@@ -40,7 +40,8 @@ pdfmetrics.registerFontFamily(FONT, normal=FONT, bold=BOLD_FONT,
                              italic=FONT, boldItalic=BOLD_FONT)
 
 
-def create_pdf(company, confirmed_at=""):
+def create_pdf(company, confirmed_at="", content=None):
+    CONTENT = content if content is not None else globals()["CONTENT"]
     output = io.BytesIO()
     doc = SimpleDocTemplate(
         output, pagesize=A4, rightMargin=48, leftMargin=48,
@@ -136,3 +137,4 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler).serve_forever()
+

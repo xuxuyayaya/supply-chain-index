@@ -17,7 +17,7 @@ header{background:#991d28;padding:17px 24px;border:0}.brand{max-width:692px;marg
 <script>
 (() => {
 'use strict';
-const key = 'logistics-initiative-20261219-company-v2';
+const key = 'logistics-initiative-independent-v1';
 const form = document.getElementById('form');
 const button = document.getElementById('confirm');
 const hint = document.getElementById('hint');
@@ -102,10 +102,10 @@ form.addEventListener('submit', async event => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20000);
   try {
-    const response = await fetch('/api/forms/submit/logistics-initiative-20261219', {
+    const response = await fetch('/api/responses', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      credentials: 'omit',
+      credentials: 'same-origin',
       body: JSON.stringify(data),
       signal: controller.signal
     });
@@ -113,7 +113,7 @@ form.addEventListener('submit', async event => {
     if (!response.ok || result.success !== true) {
       throw new Error(result.message || '提交未成功，请稍后重试');
     }
-    record = {...data, status: 'server-confirmed'};
+    record = {...result.record, status: 'server-confirmed'};
     try { localStorage.setItem(key, JSON.stringify(record)); } catch (error) {}
     show(record);
   } catch (error) {
@@ -207,7 +207,8 @@ function preparePdf(record) {
       company:record.company,
       confirmedAt:new Date(record.confirmedAt).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})
     });
-    receiptPdfUrl='https://logistics-initiative-pdf.onrender.com/certificate.pdf?'+parameters.toString();
+    if (!/^\/api\/receipts\/[A-Za-z0-9_-]{43}\.pdf$/.test(record.pdfUrl || '')) throw new Error('Invalid receipt');
+    receiptPdfUrl=new URL(record.pdfUrl,location.origin).href;
     const link=document.getElementById('download');
     link.href=receiptPdfUrl;
     link.download='倡议响应凭证-'+record.company.replace(/[\\/:*?"<>|]/g,'')+'.pdf';
