@@ -1,4 +1,4 @@
-"""One-off deployment probe in an isolated schema on the same free resources.
+"""Independent capacity probe in disposable resource-limited containers.
 
 This is explicitly invoked for capacity verification, never for normal startup.
 It exercises the real HTTP handlers with real PostgreSQL writes and removes only
@@ -31,7 +31,7 @@ def main():
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     base = "http://127.0.0.1:" + str(port)
-    report = {"scope": "same-free-instance-loopback-http-and-isolated-postgres-schema",
+    report = {"scope": "isolated-docker-cpu-memory-limited-loopback-http-and-postgres",
               "clients": 80, "cases": []}
     child = None
     ready = False
