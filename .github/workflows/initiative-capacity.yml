@@ -1,0 +1,50 @@
+name: Initiative capacity verification
+on:
+  push:
+    branches: [initiative-trial]
+    paths:
+      - '.github/workflows/initiative-capacity.yml'
+      - 'initiative-app/app.py'
+      - 'initiative-app/requirements.txt'
+      - 'initiative-app/capacity_probe.py'
+permissions:
+  contents: read
+jobs:
+  isolated-capacity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build application
+        run: docker build -t initiative-capacity -f initiative-app/Dockerfile .
+      - name: Test 80 attendees on constrained disposable containers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          docker network create capacity-net
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          docker run -d --name capacity-db --network capacity-net --cpus=0.1 --memory=256m \
+            -e POSTGRES_PASSWORD -e POSTGRES_DB=capacity postgres:18
+          trap 'docker rm -f capacity-db >/dev/null 2>&1 || true; docker network rm capacity-net >/dev/null 2>&1 || true' EXIT
+          ready=false
+          for i in $(seq 1 60); do
+            if docker exec capacity-db pg_isready -U postgres -d capacity; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          export DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@capacity-db/capacity"
+          export APP_SECRET="$(openssl rand -hex 32)"
+          export ADMIN_PASSWORD="$(openssl rand -hex 24)"
+          docker run --rm --network capacity-net --cpus=0.1 --memory=512m \
+            -e DATABASE_URL -e APP_SECRET -e ADMIN_PASSWORD \
+            -e REQUIRE_POSTGRES=true -e COOKIE_SECURE=false \
+            -e CAPACITY_REPORT_PATH=/results/capacity.json \
+            -v "$PWD/results:/results" --entrypoint python initiative-capacity capacity_probe.py
+      - name: Preserve capacity report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: initiative-capacity-report
+          path: results/capacity.json
+          retention-days: 30
