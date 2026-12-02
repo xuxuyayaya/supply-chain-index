@@ -10,6 +10,8 @@ import sqlite3
 import threading
 import time
 import unicodedata
+import re
+import atexit
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from contextlib import contextmanager, closing
@@ -48,6 +50,10 @@ class Cursor:
     def fetchall(self):
         return [Record(row) for row in self.cursor.fetchall()]
 
+    @property
+    def rowcount(self):
+        return self.cursor.rowcount
+
     def __iter__(self):
         return (Record(row) for row in self.cursor)
 
@@ -58,8 +64,6 @@ class Database:
 
     def execute(self, sql, args=()):
         if self.postgres:
-            if sql == "BEGIN IMMEDIATE":
-                sql = "SELECT pg_advisory_xact_lock(12182026)"
             sql = sql.replace("?", "%s").replace("instr(company,", "strpos(company,")
         return Cursor(self.raw.execute(sql, args))
 
@@ -84,6 +88,7 @@ def create_app(config=None):
         ADMIN_PASSWORD=os.environ.get("ADMIN_PASSWORD", ""),
         DATA_DIR=os.environ.get("DATA_DIR", str(ROOT / "local-data")),
         DATABASE_URL=os.environ.get("DATABASE_URL", ""),
+        DATABASE_SCHEMA=os.environ.get("DATABASE_SCHEMA", "public"),
         SESSION_COOKIE_NAME="initiative_admin",
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "true") == "true",
@@ -109,18 +114,30 @@ def create_app(config=None):
     postgres = bool(app.config["DATABASE_URL"])
     if os.environ.get("REQUIRE_POSTGRES") == "true" and not postgres:
         raise RuntimeError("Configure DATABASE_URL before accepting trial responses")
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", app.config["DATABASE_SCHEMA"]):
+        raise RuntimeError("Invalid database schema")
+    if postgres:
+        from psycopg.rows import dict_row
+        from psycopg_pool import ConnectionPool
+        pool = ConnectionPool(
+            app.config["DATABASE_URL"], min_size=2, max_size=8, timeout=12,
+            kwargs={"connect_timeout": 12, "row_factory": dict_row,
+                    "options": "-c search_path=" + app.config["DATABASE_SCHEMA"] +
+                               " -c statement_timeout=12000"},
+            open=True)
+        pool.wait(timeout=20)
+        app.extensions["db_pool"] = pool
+        atexit.register(pool.close)
 
     @contextmanager
     def connect():
         if postgres:
-            import psycopg
-            from psycopg.rows import dict_row
-            con = psycopg.connect(app.config["DATABASE_URL"], connect_timeout=12,
-                                  row_factory=dict_row)
-        else:
-            con = sqlite3.connect(db_path, timeout=20)
-            con.row_factory = sqlite3.Row
-            con.execute("PRAGMA busy_timeout=20000")
+            with pool.connection() as con:
+                yield Database(con, True)
+            return
+        con = sqlite3.connect(db_path, timeout=20)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA busy_timeout=20000")
         try:
             yield Database(con, postgres)
             con.commit()
@@ -255,7 +272,8 @@ def create_app(config=None):
         key = "".join(unicodedata.normalize("NFKC", company).split()).casefold()
         now = datetime.now(CN).isoformat(timespec="seconds")
         with connect() as con:
-            con.execute("BEGIN IMMEDIATE")
+            if not postgres:
+                con.execute("BEGIN IMMEDIATE")
             old = con.execute("SELECT * FROM responses WHERE response_id=?", (response_id,)).fetchone()
             if old and (old["company_key"] != key or old["revision"] != REVISION):
                 return jsonify(error="提交编号已使用，请刷新页面后重试"), 409
@@ -265,12 +283,19 @@ def create_app(config=None):
             if old is not None:
                 return jsonify(success=True, record=public_record(old), duplicate=True)
             token = secrets.token_urlsafe(32)
-            con.execute("""INSERT INTO responses
+            inserted = con.execute("""INSERT INTO responses
                 (response_id,receipt_token,company,company_key,version,revision,content_json,confirmed_at)
-                VALUES (?,?,?,?,?,?,?,?)""",
+                VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
                 (response_id, token, company, key, VERSION, REVISION,
-                 json.dumps(CONTENT, ensure_ascii=False), now))
+                 json.dumps(CONTENT, ensure_ascii=False), now)).rowcount == 1
             row = con.execute("SELECT * FROM responses WHERE response_id=?", (response_id,)).fetchone()
+            if row and (row["company_key"] != key or row["revision"] != REVISION):
+                return jsonify(error="提交编号已使用，请刷新页面后重试"), 409
+            if row is None:
+                row = con.execute("SELECT * FROM responses WHERE company_key=? AND revision=?",
+                                  (key, REVISION)).fetchone()
+            if not inserted:
+                return jsonify(success=True, record=public_record(row), duplicate=True)
         # Backup failure must not turn a committed acknowledgement into a failed response.
         try:
             backup()
