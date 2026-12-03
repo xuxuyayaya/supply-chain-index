@@ -415,6 +415,8 @@ def create_app(config=None):
         path = data_dir / "backups" / (datetime.now(CN).strftime("%Y-%m-%d") + ".sqlite3")
         return send_file(path, as_attachment=True, download_name="倡议响应数据备份.sqlite3")
 
+    from meeting_poll import register_meeting_poll
+    register_meeting_poll(app)
     return app
 
 
