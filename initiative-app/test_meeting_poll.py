@@ -92,7 +92,7 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(c.post('/meeting-poll/api/control',json={}).status_code,401)
 
     @patch('meeting_poll.build_opener')
-    def test_80_submissions_retry_without_loss_and_with_six_inflight(self, opener):
+    def test_80_submissions_retry_without_loss_and_with_bounded_inflight(self, opener):
         lock=threading.Lock();active=0;peak=0;accepted={};busy=0
         def submit(req, timeout):
             nonlocal active,peak
@@ -137,16 +137,16 @@ class GatewayTests(unittest.TestCase):
         opener.return_value.open.side_effect=remote
         def submit(_):
             with self.app.test_client() as c:return c.post('/meeting-poll/api/vote',json={}).status_code
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            futures=[pool.submit(submit,i) for i in range(6)]
+        with ThreadPoolExecutor(max_workers=poll.MAX_VOTE_INFLIGHT) as pool:
+            futures=[pool.submit(submit,i) for i in range(poll.MAX_VOTE_INFLIGHT)]
             try:
-                for _ in range(6):self.assertTrue(started.acquire(timeout=2))
+                for _ in range(poll.MAX_VOTE_INFLIGHT):self.assertTrue(started.acquire(timeout=2))
                 with self.app.test_client() as c:
                     self.assertEqual(c.post('/meeting-poll/api/vote',json={}).status_code,503)
                     self.assertEqual(c.post('/meeting-poll/api/control',json={}).status_code,200)
                     self.assertEqual(c.get('/meeting-poll/api/state').status_code,200)
             finally:release.set()
-            self.assertEqual([f.result() for f in futures],[200]*6)
+            self.assertEqual([f.result() for f in futures],[200]*poll.MAX_VOTE_INFLIGHT)
 
 
 if __name__ == '__main__':
