@@ -417,6 +417,8 @@ def create_app(config=None):
 
     from meeting_poll import register_meeting_poll
     register_meeting_poll(app)
+    from meeting_demo import register_demo_vote
+    register_demo_vote(app, connect)
     return app
 
 
