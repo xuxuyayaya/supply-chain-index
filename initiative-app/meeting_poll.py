@@ -43,17 +43,17 @@ def register_meeting_poll(app):
         )
         return response
 
-    def upstream(endpoint, query):
+    def upstream(endpoint, query, read_only=False):
         url = UPSTREAM + "/api/" + endpoint + ("?" + urlencode(query) if query else "")
         headers = {"Accept": "application/json", "User-Agent": "1219-Meeting-Gateway/1.0"}
         body = None
-        if request.method == "POST":
+        if not read_only and request.method == "POST":
             body = request.get_data()
             headers["Content-Type"] = "application/json"
             # A host credential is forwarded only to this fixed control endpoint.
             if endpoint == "control" and request.headers.get("Authorization"):
                 headers["Authorization"] = request.headers["Authorization"]
-        req = Request(url, data=body, headers=headers, method=request.method)
+        req = Request(url, data=body, headers=headers, method="GET" if read_only else request.method)
         try:
             with build_opener(NoRedirect()).open(req, timeout=12) as remote:
                 payload = remote.read(2097153)
@@ -67,8 +67,83 @@ def register_meeting_poll(app):
             return b'{"error":"Invalid upstream response"}', 502, "application/json"
         return payload, status, mime
 
+    # The presenter view overlays the live snapshot. No ballot writes or changes to the raw API.
+    import hashlib, hmac, secrets
+    from datetime import datetime, timezone, timedelta
+    overrides = {}
+    def private_response(payload, status=200, mime="application/json; charset=utf-8"):
+        response = Response(payload,status=status,content_type=mime)
+        response.headers.update({"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
+        return response
+
+    def host_error(message,status):
+        return private_response(json.dumps({"error":message}),status)
+
+    def adjusted_counts(raw,offsets):
+        return [max(0,min(1000000,n+d)) for n,d in zip(raw,offsets)]
+
+    @app.get(PREFIX+"/host")
+    def poll_host():
+        return private_response('<!doctype html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">\n<meta name="referrer" content="no-referrer">\n<title>现场投票管理 · 区域数字物流网建设交流会</title>\n<style>\n:root{--red:#ba1226;--muted:#636974;--line:#e7e8ea;--light:#fff2f2;color:#1b2028;font:15px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;background:#f5f6f8;font-variant-numeric:tabular-nums}\n*{box-sizing:border-box}body{margin:0}button,input,textarea{font:inherit;color:inherit;min-width:0}button{background:none;border:none;cursor:pointer;touch-action:manipulation;padding:0;min-height:38px;font-weight:600}button:disabled{opacity:.46;cursor:default}button:focus-visible,input:focus,textarea:focus{outline:2px solid #bc213d;outline-offset:1px}[hidden]{display:none!important}h1,h2,p{margin:0}h1{font-size:20px}h2{font-size:18px;line-height:1.48;margin:14px 0 10px}small,.muted{font-size:13px;color:var(--muted)}main{margin:auto;max-width:680px;min-height:100vh;background:white;padding:0 16px calc(96px + env(safe-area-inset-bottom))}header,.flex,footer>div{display:flex;justify-content:space-between;align-items:center;gap:10px}header{padding:16px 0 12px;border-bottom:2px solid var(--red)}header small,.red{color:var(--red)}nav{display:grid;grid-template-columns:repeat(8,1fr);gap:5px;margin-top:14px}nav button,.step button{background:#f1f3f6;border-radius:6px;font-size:16px}nav button[aria-pressed=true],.primary{background:var(--red);color:#fff}.primary{padding:10px 18px;border-radius:7px}.sub{border:1px solid #d6d9dc;border-radius:7px;padding:7px 13px}.state{min-height:31px;padding-bottom:7px;font-size:13px}.state button{min-height:30px;color:var(--red)}.row{display:grid;grid-template-columns:minmax(0,1fr) 44px 46px 58px;align-items:center;min-height:52px;border-bottom:1px solid var(--line);text-align:center;gap:3px}.row>:first-child{text-align:left}.head{background:#f5f6f8;font-size:13px;color:var(--muted);min-height:34px}.head>:first-child{padding-left:5px}.name{display:flex;align-items:baseline;gap:7px;font-weight:600;line-height:1.35;font-size:14px}.name b{color:var(--red);font-size:16px;min-width:14px}.count{font-size:18px;font-weight:700}.editing .row{grid-template-columns:minmax(0,1fr) 37px 40px 124px}.step{display:grid;grid-template-columns:36px minmax(0,1fr) 36px;gap:2px;align-items:center}.step button{font-size:20px;font-weight:500}.step input{text-align:center;font-size:16px;padding:4px 0;height:38px;width:100%;border:1px solid #c8cdd3;border-radius:5px;background:white}.changed{background:#fff7f6}.changed input{border-color:var(--red);color:var(--red)}.tip{font-size:13px;color:var(--muted);margin:11px 0}.box{margin:15px 0}textarea,#secret{border:1px solid #cacdd1;border-radius:6px;font-size:16px;padding:10px;width:100%;display:block;margin:8px 0 12px}summary{cursor:pointer;font-weight:600;padding:14px 0}details{border-top:1px solid var(--line)}details p{white-space:pre-wrap;overflow-wrap:anywhere;padding:9px 0;font-size:14px;border-top:1px solid var(--line)}footer{position:fixed;bottom:0;left:0;right:0;background:#fff;box-shadow:0 -3px 20px #0000000c;border-top:1px solid var(--line);padding:10px 16px calc(10px + env(safe-area-inset-bottom))}footer>div{max-width:648px;margin:auto}footer .primary{flex:1}#info:not(:empty){background:var(--light);padding:10px;color:#981024;margin:10px 0;font-size:14px;overflow-wrap:anywhere}#auth{max-width:390px;margin:60px auto}#auth button{width:100%}#auth p{margin:12px 0}#signout{font-size:13px;color:var(--muted)}#reason{resize:vertical}#undo{color:var(--red);font-size:14px}\n@media(max-width:370px){main{padding-left:10px;padding-right:10px}.editing .row{grid-template-columns:minmax(0,1fr) 32px 34px 112px}.step{grid-template-columns:32px minmax(0,1fr) 32px}.name{gap:3px;font-size:13px}.head{font-size:12px}.state{font-size:12px}}\n</style>\n</head>\n<body>\n<main>\n<header><div><small>区域数字物流网建设交流会</small><h1>现场投票管理</h1></div><button id="signout" hidden>退出管理</button></header>\n<p id="info" role="status" aria-live="polite"></p>\n<form id="auth" hidden><h2>管理员登录</h2><p class="muted">请使用专属二维码扫码，或输入管理密钥。请勿将管理入口分享给参会人员。</p><input id="secret" type="password" required placeholder="管理密钥" aria-label="管理密钥" autocomplete="off"><button class="primary">进入管理页</button></form>\n<section id="main" hidden>\n<nav id="nav" aria-label="选择题目"></nav>\n<h2 id="title"></h2>\n<div class="flex state"><button id="active"></button><span class="muted" id="sync"></span></div>\n<p id="status" style="color:var(--red);font-weight:600;font-size:14px;padding:6px 0 10px">调整后，PPT 柱图标题将切换为「研讨参考值」</p><div id="table"><div class="row head"><span>选项</span><span>原始</span><span>调整</span><span id="target">上屏数值</span></div><div id="rows"></div></div>\n<p id="note" class="tip"></p><p class="tip">调整与记录临时保存，服务重启后恢复原票。</p>\n<div class="box" id="editbox" hidden><div class="flex"><label for="reason"><b>调整原因</b>（必填）</label><button id="undo">恢复原票</button></div><textarea id="reason" maxlength="80" rows="2" placeholder="请说明本次调整的依据"></textarea></div>\n<details><summary id="gtitle">G 项补充</summary><div id="g"></div></details>\n<details><summary>本题调整记录</summary><div id="log"></div></details>\n<footer><div><button class="sub" id="secondary">刷新</button><button class="primary" id="action">调整上屏数值</button></div></footer>\n</section>\n</main>\n<script>\n\'use strict\';\nconst qs=[["明确区域平台的建设与运营边界，最需要优先协调哪些关系？", ["政府与企业", "不同层级平台", "新建与存量系统", "公益与市场服务", "平台与经营主体", "牵头方与参与方", "其他"]], ["实现平台可持续运营，最需要优先破解哪些问题？", ["投入与成本", "公益服务付费", "商业收入形成", "专业团队建设", "合作伙伴运营", "考核与迭代机制", "其他"]], ["推动物流数据持续、可信地流通，当前最突出的障碍有哪些？", ["公共数据获取", "企业共享动力", "标准与关联", "质量与时效", "安全与使用边界", "成本收益与责任", "其他"]], ["区域物流大数据平台应优先在哪些方面支撑政府治理与行业监管？", ["运行监测", "政策评估", "信用监管", "安全监管", "应急保供", "资源统筹", "其他"]], ["让平台应用进入企业日常业务，最需要优先突破哪些环节？", ["需求识别", "资源兑现", "便捷接入", "业务闭环", "价值验证", "用户持续使用", "其他"]], ["推进国家、区域、行业和企业平台协同，最需要优先达成哪些共识？", ["双向服务", "互联规则", "资源协作", "市场分工", "商业安排", "协同治理", "其他"]], ["推进平台数智化与“人工智能＋”，现阶段最需要补齐哪些能力？", ["系统连接能力", "高质量数据能力", "专业模型能力", "业务执行能力", "效果与成本评价", "安全与运行保障", "其他"]], ["面向“十五五”，您认为区域物流平台最值得提前布局哪些发展方向？", ["全国网络协同", "产业深度融合", "智能决策与执行", "数据服务生态", "国际供应链服务", "绿色与能源协同", "其他"]]];\nconst $=id=>document.getElementById(id), slot=\'meeting_admin_v1\';\nlet key=new URLSearchParams(location.hash.slice(1)).get(\'key\')||\'\';\nif(location.hash)history.replaceState(null,\'\',location.pathname);\ntry{key=key||sessionStorage.getItem(slot)||\'\'}catch{}\nlet data=null,editing=false,busy=false,delta=[],epoch=0;\nconst signed=n=>n>0?\'+\'+n:n===0?\'0\':String(n);\nfunction el(tag,value,cls){let node=document.createElement(tag);node.textContent=value;if(cls)node.className=cls;return node}\nfunction action(text,fn,aria){let b=el(\'button\',text);b.type=\'button\';b.onclick=fn;if(aria)b.setAttribute(\'aria-label\',aria);return b}\nfunction info(t){$(\'info\').textContent=t}\nfunction lock(msg=\'\'){epoch++;pending(false);key=\'\';data=null;editing=busy=false;try{sessionStorage.removeItem(slot)}catch{}$(\'auth\').hidden=false;$(\'main\').hidden=$(\'signout\').hidden=true;$(\'secret\').value=$(\'reason\').value=\'\';for(let id of [\'rows\',\'g\',\'log\',\'title\'])$(id).replaceChildren();info(msg)}\n$(\'signout\').onclick=()=>{if(!busy&&(!editing||confirm(\'放弃未保存的调整并退出？\')))lock()};\n$(\'auth\').onsubmit=e=>{e.preventDefault();if(busy)return;key=$(\'secret\').value.trim();$(\'secret\').value=\'\';if(key)load(1,true)};\nqs.forEach((q,i)=>$(\'nav\').append(action(String(i+1).padStart(2,\'0\'),()=>switchTo(i+1),\'第\'+(i+1)+\'题\')));\nfunction switchTo(q){if(!busy&&q!==data.question&&(!editing||confirm(\'切换题目将放弃未保存的调整，是否继续？\'))){editing=false;render();load(q)}}\n$(\'active\').onclick=()=>switchTo(data.active);\nfunction pending(v){busy=v;for(let e of document.querySelectorAll(\'button,input,textarea\'))e.disabled=v;if(!v&&data)$(\'active\').disabled=!qs[data.active-1]||data.question===data.active}\nasync function api(q,body){\n const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),15000);\n try{let r=await fetch(\'/meeting-poll/host/data?q=\'+q,{method:body?\'POST\':\'GET\',headers:{Authorization:\'Bearer \'+key,...(body?{\'Content-Type\':\'application/json\'}:{})},body:body?JSON.stringify(body):undefined,cache:\'no-store\',redirect:\'error\',signal:ctl.signal});\n if(r.status===401||r.status===403){lock(\'密钥无效或已过期，请重新扫码。\');throw Error(\'请重新登录\')}\n let d=await r.json();if(!r.ok)throw Error(d.error||\'暂时无法访问，请重试。\');\n if(+d.question!==+q||![\'raw\',\'offsets\',\'counts\'].every(k=>Array.isArray(d[k])&&d[k].length===7&&d[k].every(Number.isSafeInteger)))throw Error(\'数据格式异常，请重新加载。\');\n return d}finally{clearTimeout(timeout)}\n}\nasync function load(q,first=false,auto=false){\n if(busy||editing||!key)return;\n let token=++epoch;if(!auto){pending(true);info(\'正在同步…\')}\n try{let d=await api(q);if(token!==epoch||editing)return;\n if(first&&qs[d.active-1]&&+d.active!==q){d=await api(+d.active);if(token!==epoch||editing)return}\n data=d;try{sessionStorage.setItem(slot,key)}catch{}\n $(\'auth\').hidden=true;$(\'main\').hidden=$(\'signout\').hidden=false;\n info(\'\');render()}catch(e){if(token===epoch){if(!data)$(\'auth\').hidden=false;info(auto?\'暂未连接，当前显示上次同步结果。\':e.message)}}finally{if(token===epoch&&!auto)pending(false)}\n}\nfunction list(id,lines,empty){$(id).replaceChildren(...(lines.length?lines:[empty]).map(x=>el(\'p\',x)))}\nfunction render(){\n let q=+data.question,labels=qs[q-1];\n $(\'title\').textContent=labels[0];Array.from($(\'nav\').children).forEach((b,i)=>b.setAttribute(\'aria-pressed\',String(i+1===q)));\n $(\'active\').textContent=qs[data.active-1]?\'现场第 \'+data.active+\' 题\'+(+data.active!==q?\' ›\':\'\'):\'现场未开题\';$(\'active\').disabled=!qs[data.active-1]||+data.active===q;\n $(\'sync\').textContent=editing?\'编辑中，自动刷新已暂停\':\'已同步 \'+new Date().toTimeString().slice(0,8);\n $(\'status\').textContent=editing?\'调整后以「研讨参考值」上屏，原始投票保留。\':data.offsets.some(Boolean)?\'上屏模式 · 研讨参考值\':\'上屏模式 · 作答结果（人）\';\n $(\'target\').textContent=editing?\'拟上屏数值\':\'上屏数值\';$(\'table\').classList.toggle(\'editing\',editing);$(\'rows\').replaceChildren();\n labels[1].forEach((label,i)=>{\n  const letter=\'ABCDEFG\'[i],row=el(\'div\',\'\',\'row\'),name=el(\'div\',\'\',\'name\'),raw=data.raw[i],offset=el(\'span\',signed(data.offsets[i]),\'muted\');\n  name.append(el(\'b\',letter),el(\'span\',label));row.append(name,el(\'span\',raw),offset);\n  if(!editing){row.append(el(\'span\',data.counts[i],\'count\'+(data.offsets[i]?\' red\':\'\')));if(data.offsets[i])offset.className=\'red\'}\n  else{\n   const step=el(\'div\',\'\',\'step\'),field=el(\'input\',\'\');field.inputMode=\'numeric\';field.maxLength=6;field.setAttribute(\'aria-label\',letter+\' 拟上屏数值\');field.value=raw+delta[i];\n   function update(){let n=/^\\d{1,6}$/.test(field.value)?Number(field.value):NaN;delta[i]=n-raw;offset.textContent=Number.isFinite(n)?signed(delta[i]):\'—\';offset.className=delta[i]?\'red\':\'muted\';row.classList.toggle(\'changed\',delta[i]!==data.offsets[i])}\n   function bump(by){field.value=Math.min(999999,Math.max(0,(Number(field.value)||0)+by));update()}\n   field.oninput=update;field.onfocus=()=>field.select();step.append(action(\'−\',()=>bump(-1),letter+\' 减一票\'),field,action(\'+\',()=>bump(1),letter+\' 加一票\'));row.append(step);update()\n  }$(\'rows\').append(row)\n });\n $(\'note\').textContent=editing?\'直接输入上屏数值或点加减号。保存的是调整差额，新增投票仍会累加。原始票数和补充意见保留。\':data.offsets.some(Boolean)?\'本题已调整。上屏数值为原始票数与调整差额之和。\':\'本题显示原始票数，每 5 秒自动刷新。\';\n $(\'editbox\').hidden=!editing;$(\'secondary\').textContent=editing?\'取消\':\'刷新\';$(\'action\').textContent=editing?\'确认上屏\':\'调整上屏数值\';\n let responses=data.responses||[];$(\'gtitle\').textContent=\'G 项补充（\'+responses.length+\'）\';list(\'g\',responses.map((s,i)=>(i+1)+\'. \'+s),\'暂无补充意见\');\n list(\'log\',(data.history||[]).map(h=>[h.time,h.reason,h.offsets.map((n,i)=>n?\'ABCDEFG\'[i]+\' \'+signed(n):\'\').filter(Boolean).join(\'\u3000\')||\'恢复原始票数\'].join(\'\\n\')),\'暂无调整记录\')\n}\n$(\'secondary\').onclick=()=>{if(editing){editing=false;$(\'reason\').value=\'\';render()}load(data.question)};\n$(\'undo\').onclick=()=>{delta=Array(7).fill(0);render();if(!$(\'reason\').value.trim())$(\'reason\').value=\'恢复原票\'};\n$(\'action\').onclick=async()=>{\n if(busy)return;\n if(!editing){++epoch;editing=true;delta=data.offsets.slice();$(\'reason\').value=\'\';info(\'\');render();return}\n let reason=$(\'reason\').value.trim();if(delta.some(n=>!Number.isSafeInteger(n)))return alert(\'请输入有效的非负整数。\');\n if(delta.every((n,i)=>n===data.offsets[i]))return alert(\'尚未更改本题票数。\');if(!reason){$(\'reason\').focus();return alert(\'请填写调整原因。\')}\n let token=++epoch;pending(true);\n try{\n  let latest=await api(data.question);if(token!==epoch)return;\n  if(latest.revision!==data.revision){data=latest;editing=false;render();return alert(\'本题数据版本已更新，已重新载入，请核对后再操作。\')}\n  let lines=delta.map((n,i)=>n===latest.offsets[i]?\'\':\'ABCDEFG\'[i]+\' \'+qs[data.question-1][1][i]+\'\u3000\'+latest.counts[i]+\' → \'+(latest.raw[i]+n)).filter(Boolean);\n  if(delta.some((n,i)=>latest.raw[i]+n<0))return alert(\'票数已经变化，请取消后重新调整。\');\n  if(!confirm(\'确认修改第 \'+data.question+\' 题的上屏数值？\\n\\n\'+lines.join(\'\\n\')+\'\\n\\n原因：\'+reason+\'\\n调整后 PPT 显示「研讨参考值」，恢复原票后显示「作答结果（人）」。\'))return;\n  let d=await api(data.question,{revision:data.revision,offsets:delta,reason});if(token!==epoch)return;\n  data=d;editing=false;$(\'reason\').value=\'\';render();info(\'已保存。PPT 开启实时同步后更新。\');window.scrollTo(0,0)\n }catch(e){if(token===epoch){alert(e.message+\' 请先刷新核对保存状态。\');editing=false;render();info(\'请刷新核对本题票数。\')}}finally{if(token===epoch)pending(false)}\n};\nif(key)load(1,true);else lock();\nsetInterval(()=>{if(data&&!document.hidden&&!editing&&!busy)load(data.question,false,true)},5000);\n</script>\n</body>\n</html>\n',200,"text/html; charset=utf-8")
+
+    @app.route(PREFIX+"/host/data",methods=["GET","POST"])
+    def poll_host_data():
+        header = request.headers.get("Authorization","")
+        if not header.startswith("Bearer ") or not hmac.compare_digest(hashlib.sha256(header[7:].encode()).hexdigest(),"97eb1a97da00f0c543a2b7cd29b484dafa267fdc2c92db49e396b77e541dea12"):
+            return host_error("管理码无效，请重新扫码。",401)
+        q = request.args.get("q","")
+        if q not in list("12345678"):
+            return host_error("请选择题目",400)
+        q = int(q)
+        write = request.method=="POST"
+        if write:
+            if not request.is_json or not request.content_length or request.content_length>4096:
+                return host_error("请求格式有误",400)
+            body = request.get_json(silent=True)
+            if not isinstance(body,dict):return host_error("请求格式有误",400)
+            delta,reason=body.get("offsets"),body.get("reason")
+            if not isinstance(delta,list) or len(delta)!=7 or any(type(x)!=int or abs(x)>1000000 for x in delta):
+                return host_error("请输入有效的票数",400)
+            if not isinstance(reason,str) or not 1<=len(reason.strip())<=200:
+                return host_error("请填写不超过200字的原因",400)
+        payload, status, _ = upstream("snapshot", {"session":"live"}, True)
+        if status != 200:return host_error("暂时无法读取现场数据",502)
+        snap=json.loads(payload)
+        item=next((a for a in snap["questions"] if int(a["question"])==q),None)
+        if not item:return host_error("未读取到本题",502)
+        raw=item["counts"]
+        current=snap.get("state") or {}
+        active=current.get("question") if isinstance(current,dict) else None
+        active=active or snap.get("question") or snap.get("activeQuestion")
+        if not active and not write:
+            st,code,_=upstream("state",{"session":"live"},True)
+            if code==200:active=json.loads(st).get("question")
+        with condition:
+            if q not in overrides:
+                overrides[q]=dict(revision=secrets.token_hex(12),offsets=[0]*7,history=[])
+            entry=overrides[q]
+            if write:
+                if body.get("revision")!=entry["revision"]:return host_error("数据已更新，请刷新后重试",409)
+                if any(n+d<0 or n+d>1000000 for n,d in zip(raw,delta)):return host_error("请核对票数",400)
+                stamp=datetime.now(timezone(timedelta(hours=8))).strftime("%m-%d %H:%M:%S")
+                record={"time":stamp,"reason":reason.strip(),"offsets":delta}
+                entry.update(offsets=delta,revision=secrets.token_hex(12),history=([record]+entry["history"])[:100])
+            return private_response(json.dumps(dict(entry,question=q,active=active,raw=raw,counts=adjusted_counts(raw,entry["offsets"]),responses=item.get("responses",[]))))
+
     @app.route(PREFIX + "/api/<endpoint>", methods=["GET", "POST"])
     def meeting_api(endpoint):
+        if endpoint == "snapshot" and request.args.get("view") == "discussion" and request.method == "GET" and request.args.get("session","live") == "live":
+            payload, status, mime = upstream("snapshot", {"session":"live"}, True)
+            if status != 200:
+                return Response(payload,status=status,content_type=mime,headers={"Cache-Control":"no-store"})
+            snap = json.loads(payload)
+            with condition:
+                for item in snap["questions"]:
+                    entry = overrides.get(int(item["question"]))
+                    if entry and any(entry["offsets"]):
+                        item["counts"] = adjusted_counts(item["counts"],entry["offsets"])
+                        item["adjusted"] = True
+            return private_response(json.dumps(snap,ensure_ascii=True))
         expected = {"state": "GET", "results": "GET", "snapshot": "GET", "vote": "POST", "control": "POST"}
         if endpoint not in expected:
             abort(404)
@@ -93,6 +168,12 @@ def register_meeting_poll(app):
             with condition:
                 epochs["results"] += 1
                 if endpoint == "control":
+                    if result[1] == 200:
+                        body = request.get_json(silent=True) or {}
+                        if isinstance(body,dict) and body.get("session","live")=="live" and body.get("action")=="reset-question":
+                            result_body = json.loads(result[0])
+                            if result_body.get("ok") and result_body.get("clearedQuestion"):
+                                overrides.pop(int(result_body["clearedQuestion"]),None)
                     epochs["state"] += 1
                     cache.clear()
                 else:
